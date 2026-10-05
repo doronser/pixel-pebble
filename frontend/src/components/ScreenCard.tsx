@@ -1,22 +1,27 @@
+import StepRail from "./StepRail";
 import styles from "./pixel-ui.module.css";
 
 export default function ScreenCard({
-  stepLabel,
+  step,
   title,
-  tagline,
+  lead,
   children,
 }: {
-  stepLabel: string;
+  step: number;
   title: string;
-  tagline?: string;
+  lead?: string;
   children: React.ReactNode;
 }) {
   return (
-    <div className={styles.screen}>
-      <div className={`${styles.stepLabel} pixel-font`}>{stepLabel}</div>
-      <h1 className={`${styles.logo} pixel-font`}>{title}</h1>
-      {tagline && <div className={styles.tagline}>{tagline}</div>}
-      {children}
-    </div>
+    <section className={styles.screen}>
+      <StepRail step={step} />
+      <div className={styles.screenBody}>
+        <h1 className={styles.title} tabIndex={-1} data-autofocus>
+          {title}
+        </h1>
+        {lead && <p className={styles.lead}>{lead}</p>}
+        {children}
+      </div>
+    </section>
   );
 }

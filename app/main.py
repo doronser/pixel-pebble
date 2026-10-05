@@ -1,12 +1,13 @@
 import json
 import re
 import shutil
+import time
 import uuid
 from io import BytesIO
 from pathlib import Path
 
 import qrcode
-from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import BackgroundTasks, Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from PIL import Image, UnidentifiedImageError
 
@@ -16,6 +17,7 @@ from pixelize import (
     extract_accent_color,
     load_oriented,
     make_animation_frames,
+    make_scene_background,
     pixelize,
     render_face_mockup,
     save_apng,
@@ -26,6 +28,7 @@ BASE = Path("/data")
 UPLOADS = BASE / "uploads"
 STORAGE = BASE / "storage"
 QUEUE = BASE / "build-queue"
+SCENES = BASE / "scene-jobs"
 TEMPLATE = Path("/watchface-template")
 FONT = TEMPLATE / "resources" / "fonts" / "pixel_time.ttf"
 
@@ -34,7 +37,7 @@ SOURCE_MAX_SIDE = 1024       # the cropper already exports ~1024px; this caps AP
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 JOB_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 
-for d in (UPLOADS, STORAGE, QUEUE):
+for d in (UPLOADS, STORAGE, QUEUE, SCENES / "queue"):
     d.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI()
@@ -89,6 +92,9 @@ def run_generation(job_id: str, guidance: str) -> None:
 
         preview_path = path / "preview.png"
         pixelize(str(raw_for_pixelize), str(preview_path), AVATAR_BOX, source_is_stylized=source_is_stylized)
+
+        # Full-bleed background for living-scene watchfaces (the "pick the look" preview).
+        make_scene_background(str(raw_for_pixelize), str(path / "scene_bg.png"))
 
         accent = extract_accent_color(str(preview_path))
         frames = make_animation_frames(str(preview_path), seed=job_id)
@@ -154,6 +160,23 @@ def avatar_status(job_id: str):
 @app.get("/api/jobs/{job_id}/preview.png")
 def job_preview(job_id: str):
     return FileResponse(job_dir(job_id) / "preview.png")
+
+
+def scene_background(job_id: str) -> Path:
+    """The full-bleed scene background, made on demand for jobs from before it existed."""
+    path = job_dir(job_id)
+    bg = path / "scene_bg.png"
+    if not bg.exists():
+        art = path / "stylized.png" if (path / "stylized.png").exists() else path / "source.jpg"
+        if not art.exists():
+            raise HTTPException(409, "the pixel art isn't ready yet")
+        make_scene_background(str(art), str(bg))
+    return bg
+
+
+@app.get("/api/jobs/{job_id}/scene_bg.png")
+def job_scene_bg(job_id: str):
+    return FileResponse(scene_background(job_id))
 
 
 @app.get("/api/jobs/{job_id}/source.jpg")
@@ -234,6 +257,164 @@ def job_qr(job_id: str, request: Request):
     job_dir(job_id)
     url = f"{public_base_url(request)}/api/jobs/{job_id}/download"
     img = qrcode.make(url)
+    buf = BytesIO()
+    img.save(buf, format="PNG")
+    return Response(content=buf.getvalue(), media_type="image/png")
+
+
+# --- Living scenes ------------------------------------------------------------
+# The scene runner (scene-kit/) picks requests up from scene-jobs/queue and
+# writes concepts.json / scene_status.json / out/vN/ back into scene-jobs/<id>/.
+
+SCENE_FILE_TYPES = {".png": "image/png", ".gif": "image/gif", ".pbw": "application/octet-stream", ".json": "application/json"}
+
+
+def scene_dir(job_id: str) -> Path:
+    job_dir(job_id)
+    return SCENES / job_id
+
+
+def queue_scene_request(job_id: str, kind: str, **extra) -> None:
+    req = {"job": job_id, "kind": kind, **extra}
+    name = f"{time.time_ns()}-{job_id}-{kind}.json"
+    tmp = SCENES / "queue" / f".{name}"
+    tmp.write_text(json.dumps(req))
+    tmp.rename(SCENES / "queue" / name)
+
+
+def ensure_scene_inputs(job_id: str) -> Path:
+    """Copy the job's art into the runner's workspace."""
+    src = job_dir(job_id)
+    scene_background(job_id)
+    sd = scene_dir(job_id)
+    inp = sd / "input"
+    inp.mkdir(parents=True, exist_ok=True)
+    art = src / "stylized.png" if (src / "stylized.png").exists() else src / "source.jpg"
+    Image.open(art).convert("RGB").save(inp / "art.png")
+    shutil.copy(src / "scene_bg.png", inp / "bg.png")
+    shutil.copy(src / "source.jpg", inp / "photo.jpg")
+    return sd
+
+
+def runner_health() -> dict:
+    h = read_json(SCENES / ".runner.json")
+    alive = h.get("state") != "unknown" and time.time() - h.get("updated", 0) < 120
+    return {"alive": alive, "claude_configured": bool(h.get("claude_configured")) and alive}
+
+
+@app.get("/api/scene/health")
+def scene_health():
+    return runner_health()
+
+
+@app.post("/api/jobs/{job_id}/scene/concepts")
+def scene_concepts_start(job_id: str, again: bool = False):
+    sd = ensure_scene_inputs(job_id)
+    current = read_json(sd / "concepts.json")
+    if current.get("state") in ("working", "ready") and not again:
+        return current
+    (sd / "concepts.json").write_text(json.dumps({"state": "working", "started": time.time()}))
+    queue_scene_request(job_id, "concepts")
+    return {"state": "working"}
+
+
+@app.get("/api/jobs/{job_id}/scene/concepts")
+def scene_concepts(job_id: str):
+    return read_json(scene_dir(job_id) / "concepts.json")
+
+
+@app.post("/api/jobs/{job_id}/scene/build")
+def scene_build(job_id: str, background: BackgroundTasks, payload: dict = Body(...)):
+    """Start the agent on the chosen concept. Also builds the static watchface
+    in the background, so there's something to install right away."""
+    sd = ensure_scene_inputs(job_id)
+    status = read_json(sd / "scene_status.json")
+    if status.get("state") in ("queued", "running"):
+        raise HTTPException(409, "this watchface is already being built")
+    if payload.get("retry") and (sd / "concept.json").exists():
+        pass  # same concept and note as last time
+    else:
+        concepts = read_json(sd / "concepts.json").get("concepts") or []
+        idx = int(payload.get("concept", 0))
+        if not 0 <= idx < len(concepts):
+            raise HTTPException(400, "pick one of the concepts")
+        concept = dict(concepts[idx], tweak=str(payload.get("tweak", ""))[:500])
+        (sd / "concept.json").write_text(json.dumps(concept, indent=2))
+    (sd / "scene_status.json").write_text(json.dumps({"state": "queued", "kind": "build", "queued_at": time.time()}))
+    queue_scene_request(job_id, "build")
+    if not (job_dir(job_id) / "status.json").exists() and not (QUEUE / job_id).exists():
+        background.add_task(build_watchface, job_id)
+    return {"state": "queued"}
+
+
+@app.post("/api/jobs/{job_id}/scene/revise")
+def scene_revise(job_id: str, payload: dict = Body(...)):
+    sd = scene_dir(job_id)
+    status = read_json(sd / "scene_status.json")
+    if status.get("state") != "done":
+        raise HTTPException(409, "there's no finished watchface to change yet")
+    feedback = str(payload.get("feedback", "")).strip()
+    if not feedback:
+        raise HTTPException(400, "say what should change")
+    status.update(state="queued", kind="revise", error=None, queued_at=time.time(), feedback=feedback[:1500])
+    (sd / "scene_status.json").write_text(json.dumps(status))
+    queue_scene_request(job_id, "revise", feedback=feedback[:1500])
+    return {"state": "queued"}
+
+
+@app.post("/api/jobs/{job_id}/scene/resume")
+def scene_resume(job_id: str):
+    sd = scene_dir(job_id)
+    status = read_json(sd / "scene_status.json")
+    if status.get("state") != "paused":
+        raise HTTPException(409, "this build isn't paused")
+    queue_scene_request(job_id, "resume")
+    return {"state": "queued"}
+
+
+@app.get("/api/jobs/{job_id}/scene/status")
+def scene_status(job_id: str):
+    sd = scene_dir(job_id)
+    status = read_json(sd / "scene_status.json")
+    if status.get("state") == "unknown":
+        status = {"state": "none"}
+    concept = read_json(sd / "concept.json")
+    if concept.get("state") != "unknown":
+        status["concept"] = concept
+    version = status.get("version")
+    if version:
+        manifest = read_json(sd / "out" / f"v{version}" / "manifest.json")
+        status["files"] = manifest.get("files", []) if manifest.get("state") != "unknown" else []
+    status.pop("session_id", None)
+    status["runner"] = runner_health()
+    return status
+
+
+@app.get("/api/jobs/{job_id}/scene/file/{rel:path}")
+def scene_file(job_id: str, rel: str):
+    sd = scene_dir(job_id).resolve()
+    target = (sd / rel).resolve()
+    allowed = (sd / "out", sd / "captures")
+    if not any(target.is_relative_to(a.resolve()) for a in allowed) or target.suffix not in SCENE_FILE_TYPES:
+        raise HTTPException(404, "not found")
+    if not target.exists():
+        raise HTTPException(404, "not found")
+    return FileResponse(target, media_type=SCENE_FILE_TYPES[target.suffix],
+                        headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/jobs/{job_id}/scene/download")
+def scene_download(job_id: str, v: int):
+    pbw = scene_dir(job_id) / "out" / f"v{v}" / "watchface.pbw"
+    if not pbw.exists():
+        raise HTTPException(404, "not found")
+    return FileResponse(pbw, media_type="application/octet-stream", filename=f"{job_id}-v{v}.pbw")
+
+
+@app.get("/api/jobs/{job_id}/scene/qr.png")
+def scene_qr(job_id: str, v: int, request: Request):
+    scene_dir(job_id)
+    img = qrcode.make(f"{public_base_url(request)}/api/jobs/{job_id}/scene/download?v={v}")
     buf = BytesIO()
     img.save(buf, format="PNG")
     return Response(content=buf.getvalue(), media_type="image/png")

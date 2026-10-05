@@ -12,6 +12,7 @@ services:
       - ./uploads:/data/uploads
       - ./storage:/data/storage
       - ./build-queue:/data/build-queue
+      - ./scene-jobs:/data/scene-jobs
       - ./watchface-template:/watchface-template:ro
     labels:
       - traefik.enable=true
@@ -53,6 +54,21 @@ services:
     volumes:
       - ./build-queue:/queue
       - ./storage:/storage
+
+  # Builds animated "living scene" watchfaces with a Claude Code agent. Internal
+  # only (no ports, no Traefik): the app talks to it through ./scene-jobs.
+  scene-runner:
+    build: ./scene-kit
+    container_name: pebble-avatar-scene-runner
+    restart: unless-stopped
+    environment:
+      - CLAUDE_CODE_OAUTH_TOKEN=${CLAUDE_CODE_OAUTH_TOKEN:-}
+      - DIRECTOR_MODEL=${DIRECTOR_MODEL:-claude-opus-5-5}
+      - CONCEPT_MODEL=${CONCEPT_MODEL:-claude-sonnet-5}
+      - NARRATOR_MODEL=${NARRATOR_MODEL:-claude-haiku-4-5}
+      - MAX_CONCURRENT_BUILDS=${MAX_CONCURRENT_BUILDS:-4}
+    volumes:
+      - ./scene-jobs:/jobs
 
 networks:
   traefik-network:

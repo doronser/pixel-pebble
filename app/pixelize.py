@@ -3,7 +3,8 @@ import math
 import random
 from datetime import date
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+import numpy as np
+from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageOps
 
 # Grid resolution the art is designed at, before blocky upscale. Both divide
 # AVATAR_BOX (160) evenly so every pixel-art "pixel" is the same size on the
@@ -17,6 +18,24 @@ RAW_PHOTO_COLORS = 32  # posterize messy photos before snapping to the Pebble
                        # palette, so they read as retro art rather than noise
 
 MIN_ACCENT_LUMA = 110
+
+# Ordered (Bayer 4x4) dithering before the palette snap. Snapping straight to
+# 64 colors throws away most of the image's color (everything collapses into a
+# few muddy teals); dithering keeps the in-between tones as a pattern, which
+# is also the classic 8-bit look. Ordered dithering is stable frame to frame,
+# unlike error diffusion, which matters once regions of the scene animate.
+# Strength 28 keeps flat illustration areas clean (64 turned pastels into a
+# checkerboard) while gradients like skin, water and foliage keep their shading.
+BAYER_4 = np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]) / 16 - 0.5
+DITHER_STRENGTH = 28
+RAW_PHOTO_DITHER = 20
+SATURATION_BOOST = 1.35
+CONTRAST_BOOST = 1.1
+
+# Living-scene backgrounds are full-bleed 200x228: the square art is reduced to
+# a 114x114 grid, doubled to 228x228 and trimmed 14px each side.
+SCENE_GRID = 114
+SCREEN_W, SCREEN_H = 200, 228
 
 # Pebble's 64-color hardware palette: each channel is one of 4 levels.
 PEBBLE_LEVELS = (0x00, 0x55, 0xAA, 0xFF)
@@ -37,6 +56,29 @@ def snap_to_pebble(img: Image.Image) -> Image.Image:
     exactly what the watch will show (the SDK would otherwise do this snap
     itself at build time, after the user already approved the preview)."""
     return img.convert("RGB").quantize(palette=PEBBLE_PALETTE, dither=Image.Dither.NONE)
+
+
+def dither_to_pebble(img: Image.Image, strength: int = DITHER_STRENGTH, boost: bool = True) -> Image.Image:
+    """Boost saturation a little (the Pebble screen is vivid, AI art often
+    isn't) and snap to the Pebble palette through a Bayer threshold pattern."""
+    img = img.convert("RGB")
+    if boost:
+        img = ImageEnhance.Contrast(ImageEnhance.Color(img).enhance(SATURATION_BOOST)).enhance(CONTRAST_BOOST)
+    a = np.asarray(img, dtype=float)
+    if strength:
+        h, w, _ = a.shape
+        a = a + np.tile(BAYER_4, (h // 4 + 1, w // 4 + 1))[:h, :w, None] * strength
+    return snap_to_pebble(Image.fromarray(np.clip(a, 0, 255).astype("uint8")))
+
+
+def make_scene_background(input_path: str, output_path: str) -> None:
+    """Full-bleed 200x228 background for living-scene watchfaces, on the same
+    2x pixel grid the scene engine and sprites use."""
+    img = center_crop_square(load_oriented(input_path))
+    small = img.resize((SCENE_GRID, SCENE_GRID), Image.BOX)
+    big = dither_to_pebble(small).convert("RGB").resize((SCENE_GRID * 2, SCENE_GRID * 2), Image.NEAREST)
+    x0 = (big.width - SCREEN_W) // 2
+    big.crop((x0, 0, x0 + SCREEN_W, SCREEN_H)).save(output_path, "PNG")
 
 
 def load_oriented(path: str) -> Image.Image:
@@ -72,7 +114,10 @@ def pixelize(input_path: str, output_path: str, box_size: int, source_is_stylize
     if not source_is_stylized:
         small = small.quantize(colors=RAW_PHOTO_COLORS, method=Image.MEDIANCUT).convert("RGB")
 
-    blocky = snap_to_pebble(small).resize((box_size, box_size), Image.NEAREST)
+    # The raw-photo fallback is on a coarser x4 grid, where a strong pattern
+    # reads as a checkerboard, so it gets a much lighter dither.
+    strength = DITHER_STRENGTH if source_is_stylized else RAW_PHOTO_DITHER
+    blocky = dither_to_pebble(small, strength).resize((box_size, box_size), Image.NEAREST)
     blocky.convert("RGB").save(output_path, "PNG")
 
 
@@ -199,7 +244,6 @@ def save_apng(frames: list[Image.Image], output_path: str, durations: list[int] 
 # Mirrors the layout in watchface-template/src/c/main.c.template. Keep the
 # numbers in sync — this is what the user approves before building.
 
-SCREEN_W, SCREEN_H = 200, 228
 STATUS_H = 22
 AVATAR_Y = 24
 TIME_Y = 190

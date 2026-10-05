@@ -8,7 +8,7 @@ import { cropToBlob } from "@/lib/cropImage";
 
 export default function UploadForm({
   initialGuidance = "",
-  submitLabel = "▶ GENERATE AVATAR",
+  submitLabel = "▶ Make pixel art",
   sourceJobId,
   onJobCreated,
 }: {
@@ -161,13 +161,9 @@ export default function UploadForm({
           onDragLeave={() => setDragging(false)}
           onDrop={onDrop}
         >
-          <div className={styles.dropzoneIcon}>📷</div>
-          <div>
-            TAP TO UPLOAD
-            <br />
-            OR TAKE A PHOTO
-          </div>
-          <div className={styles.cropHint}>or drop / paste an image</div>
+          <div className={styles.dropzoneIcon} aria-hidden="true">+</div>
+          <div>Tap to pick or take a photo</div>
+          <div className={styles.cropHint}>or drop / paste an image here</div>
           <input type="file" accept="image/*" onChange={(e) => pickFile(e.target.files?.[0])} />
         </label>
       )}
@@ -187,7 +183,7 @@ export default function UploadForm({
       {error && <div className={styles.errorBox}>{error}</div>}
 
       <PixelButton type="submit" disabled={submitting || (!reusePhoto && !imageUrl)}>
-        {submitting ? "UPLOADING..." : submitLabel}
+        {submitting ? "Uploading..." : submitLabel}
       </PixelButton>
     </form>
   );

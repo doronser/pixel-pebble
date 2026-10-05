@@ -1,0 +1,57 @@
+{
+  "name": "scene",
+  "author": "pixel-pebble",
+  "version": "1.0.0",
+  "keywords": [
+    "pebble-app"
+  ],
+  "private": true,
+  "dependencies": {},
+  "pebble": {
+    "displayName": "Living Scene",
+    "uuid": "8e0b6a44-3f0e-4c55-9e2a-2f9f0d6f7a21",
+    "sdkVersion": "3",
+    "enableMultiJS": true,
+    "targetPlatforms": [
+      "emery"
+    ],
+    "watchapp": {
+      "watchface": true
+    },
+    "resources": {
+      "media": [
+        {
+          "type": "bitmap",
+          "name": "BG",
+          "file": "images/bg.png",
+          "memoryFormat": "8Bit"
+        },
+        {
+          "type": "font",
+          "name": "FONT_TIME_32",
+          "file": "fonts/pixel_time.ttf",
+          "pixelHeight": 32,
+          "characterRegex": "[0-9:]"
+        },
+        {
+          "type": "bitmap",
+          "name": "NEON_MASK",
+          "file": "images/neon_mask.png",
+          "memoryFormat": "1Bit"
+        },
+        {
+          "type": "bitmap",
+          "name": "WINDOW_MASK",
+          "file": "images/window_mask.png",
+          "memoryFormat": "1Bit"
+        },
+        {
+          "type": "bitmap",
+          "name": "BAT",
+          "file": "images/bat.png",
+          "memoryFormat": "8Bit"
+        }
+      ]
+    }
+  }
+}

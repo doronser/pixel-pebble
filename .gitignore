@@ -7,3 +7,8 @@ reference/
 __pycache__/
 *.pyc
 .DS_Store
+scene-jobs/
+build-host/
+showcase/
+scene-kit/examples/*/render-compare.png
+scene-kit/examples/*/capture-*.png

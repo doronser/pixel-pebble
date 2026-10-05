@@ -1,0 +1,24 @@
+{
+  "name": "bridge",
+  "author": "pebble-avatar",
+  "version": "1.0.0",
+  "keywords": ["pebble-app"],
+  "private": true,
+  "dependencies": {},
+  "pebble": {
+    "displayName": "The Bridge",
+    "uuid": "5d1c3a2e-7a51-4d7e-9a0b-6f1f6f2b8c11",
+    "sdkVersion": "3",
+    "enableMultiJS": true,
+    "targetPlatforms": ["emery"],
+    "watchapp": { "watchface": true },
+    "resources": {
+      "media": [
+        { "type": "bitmap", "name": "BG", "file": "images/bg.png", "memoryFormat": "8Bit" },
+        { "type": "bitmap", "name": "WATER_MASK", "file": "images/water_mask.png", "memoryFormat": "1Bit" },
+        { "type": "bitmap", "name": "KOI", "file": "images/koi.png", "memoryFormat": "8Bit" },
+        { "type": "font", "name": "FONT_TIME_32", "file": "fonts/pixel_time.ttf", "pixelHeight": 32, "characterRegex": "[0-9:]" }
+      ]
+    }
+  }
+}

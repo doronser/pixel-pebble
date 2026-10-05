@@ -1,0 +1,12 @@
+{
+  "disableBundledSkills": true,
+  "syncClaudeAiSkills": false,
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Agent|Task",
+        "hooks": [{ "type": "command", "command": "python3 /kit/tools/hooks/one_review.py" }]
+      }
+    ]
+  }
+}

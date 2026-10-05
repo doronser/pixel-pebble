@@ -4,3 +4,4 @@ python-multipart==0.0.*
 pillow==11.*
 qrcode==7.*
 requests==2.32.*
+numpy==2.*
