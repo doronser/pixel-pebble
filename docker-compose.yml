@@ -3,9 +3,16 @@ services:
     build: ./app
     container_name: pebble-avatar-app
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     networks:
       - default
-      - traefik-network
+      - edge-pebble
     environment:
       - KLING_API_KEY=${KLING_API_KEY:-}
     volumes:
@@ -20,22 +27,39 @@ services:
       - traefik.http.routers.pebbleavatar-backend.tls=true
       - traefik.http.routers.pebbleavatar-backend.entrypoints=web,websecure
       - traefik.http.routers.pebbleavatar-backend.tls.certresolver=mytlschallenge
+      # Anything that starts a (paid) job needs the login; GET stays open so phones can fetch finished watchfaces.
+      - traefik.http.routers.pebbleavatar-write.rule=Host(`${SUBDOMAIN:-pebbleface.doronser.com}`) && PathPrefix(`/api`) && !Method(`GET`) && !Method(`HEAD`)
+      - traefik.http.routers.pebbleavatar-write.tls=true
+      - traefik.http.routers.pebbleavatar-write.entrypoints=web,websecure
+      - traefik.http.routers.pebbleavatar-write.tls.certresolver=mytlschallenge
+      - traefik.http.routers.pebbleavatar-write.middlewares=pebbleavatar-auth@docker
+      - traefik.http.routers.pebbleavatar-write.service=pebbleavatar-backend
+      - traefik.http.routers.pebbleavatar-backend.service=pebbleavatar-backend
+      - traefik.http.middlewares.pebbleavatar-auth.basicauth.users=${PEBBLE_BASIC_AUTH:?set PEBBLE_BASIC_AUTH in .env}
+      - traefik.http.middlewares.pebbleavatar-auth.basicauth.removeheader=true
       - traefik.http.services.pebbleavatar-backend.loadbalancer.server.port=8000
-      - traefik.docker.network=traefik-network
+      - traefik.docker.network=edge-pebble
 
   frontend:
     build: ./frontend
     container_name: pebble-avatar-frontend
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     networks:
-      - traefik-network
+      - edge-pebble
     labels:
       - traefik.enable=true
       - traefik.http.routers.pebbleavatar-frontend.rule=Host(`${SUBDOMAIN:-pebbleface.doronser.com}`)
       - traefik.http.routers.pebbleavatar-frontend.tls=true
       - traefik.http.routers.pebbleavatar-frontend.entrypoints=web,websecure
       - traefik.http.routers.pebbleavatar-frontend.tls.certresolver=mytlschallenge
-      - traefik.http.routers.pebbleavatar-frontend.middlewares=pebbleavatar-headers@docker
+      - traefik.http.routers.pebbleavatar-frontend.middlewares=pebbleavatar-headers@docker,pebbleavatar-auth@docker
       - traefik.http.middlewares.pebbleavatar-headers.headers.SSLRedirect=true
       - traefik.http.middlewares.pebbleavatar-headers.headers.STSSeconds=315360000
       - traefik.http.middlewares.pebbleavatar-headers.headers.browserXSSFilter=true
@@ -45,12 +69,19 @@ services:
       - traefik.http.middlewares.pebbleavatar-headers.headers.STSIncludeSubdomains=true
       - traefik.http.middlewares.pebbleavatar-headers.headers.STSPreload=true
       - traefik.http.services.pebbleavatar-frontend.loadbalancer.server.port=3000
-      - traefik.docker.network=traefik-network
+      - traefik.docker.network=edge-pebble
 
   builder:
     build: ./builder
     container_name: pebble-avatar-builder
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     volumes:
       - ./build-queue:/queue
       - ./storage:/storage
@@ -61,6 +92,13 @@ services:
     build: ./scene-kit
     container_name: pebble-avatar-scene-runner
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     environment:
       - CLAUDE_CODE_OAUTH_TOKEN=${CLAUDE_CODE_OAUTH_TOKEN:-}
       - DIRECTOR_MODEL=${DIRECTOR_MODEL:-claude-opus-5-5}
@@ -71,5 +109,5 @@ services:
       - ./scene-jobs:/jobs
 
 networks:
-  traefik-network:
+  edge-pebble:
     external: true
